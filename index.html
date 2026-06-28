@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Wave Arcade Game Client</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #050505;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            overflow: hidden;
+            font-family: 'Courier New', Courier, monospace;
+            user-select: none;
+            color: #fff;
+        }
+        #game-container {
+            position: relative;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        canvas {
+            border: 4px solid #fff;
+            background-color: #000;
+            box-shadow: 0 0 30px rgba(255, 255, 255, 0.15);
+            cursor: crosshair;
+        }
+        #editor-ui {
+            display: none;
+            width: 800px;
+            background: #111116;
+            border: 4px solid #fff;
+            border-top: none;
+            box-sizing: border-box;
+            padding: 12px;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+        }
+        .ui-section {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .tool-btn {
+            background: #222;
+            color: #aaa;
+            border: 2px solid #444;
+            padding: 6px 12px;
+            font-weight: bold;
+            font-family: monospace;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .tool-btn.active {
+            background: #fff;
+            color: #000;
+            border-color: #fff;
+        }
+        .tool-btn:hover {
+            border-color: #fff;
+        }
+        #level-name-input {
+            background: #000;
+            color: #fff;
+            border: 2px solid #444;
+            padding: 6px;
+            font-family: monospace;
+            width: 130px;
+            font-size: 11px;
+        }
+        #level-name-input:focus {
+            border-color: #00ffaa;
+            outline: none;
+        }
+        #slot-select {
+            background: #000;
+            color: #fff;
+            border: 2px solid #444;
+            padding: 5px;
+            font-family: monospace;
+            font-size: 11px;
+            cursor: pointer;
+        }
+        #controls-hint {
+            margin-top: 12px;
+            font-size: 13px;
+            color: #666;
+            text-align: center;
+            max-width: 800px;
+        }
+        .action-btn {
+            background: #00ffaa;
+            color: #000;
+            border: none;
+            padding: 6px 14px;
+            font-weight: bold;
+            font-family: monospace;
+            cursor: pointer;
+            font-size: 11px;
+        }
+        .action-btn.danger {
+            background: #ff3333;
+            color: #fff;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="800" height="450"></canvas>
+    
+    <div id="editor-ui">
+        <div class="ui-section">
+            <span style="font-size:11px; color:#888;">SLOT:</span>
+            <select id="slot-select" onchange="changeSaveSlot(this.value)">
+                <option value="0">SLOT 1</option>
+                <option value="1">SLOT 2</option>
+                <option value="2">SLOT 3</option>
+            </select>
+            <input type="text" id="level-name-input" value="CUSTOM ZONE 1" maxlength="14" oninput="updateCurrentSlotName(this.value)">
+        </div>
+        
+        <div class="ui-section">
+            <button class="tool-btn active" onclick="setTool('slope_up', 0)">SLOPE ◢</button>
+            <button class="tool-btn" onclick="setTool('slope_down', 1)">SLOPE ◣</button>
+            <button class="tool-btn" onclick="setTool('spike_up', 2)">SPIKE ▲</button>
+            <button class="tool-btn" onclick="setTool('spike_down', 3)">SPIKE ▼</button>
+            <button class="tool-btn" onclick="setTool('block', 4)">BLOCK ■</button>
+        </div>
+
+        <div class="ui-section">
+            <button class="tool-btn" onclick="moveCam(-120)">&lt;&lt;</button>
+            <button class="tool-btn" onclick="moveCam(120)">&gt;&gt;</button>
+        </div>
+
+        <div class="ui-section">
+            <button class="action-btn" onclick="saveAndExportLevel()">SHARE</button>
+            <button class="action-btn" style="background:#fff; color:#000;" onclick="testLevel()">TEST</button>
+            <button class="action-btn danger" onclick="exitToMenu()">EXIT</button>
+        </div>
+    </div>
+</div>
+
+<div id="controls-hint"></div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const hintDiv = document.getElementById('controls-hint');
+const editorUIDeck = document.getElementById('editor-ui');
+const nameInput = document.getElementById('level-name-input');
+const slotSelect = document.getElementById('slot-select');
+
+// Game Core States
+let gameState = 'MENU';
+let currentLevel = 1;
+
+// Physics Core Configurations
+let gameSpeed = 4.5;
+let spawnFrequency = 70;
+let player = { x: 180, y: 225, vy: 0, size: 14, history: [] };
+let isPressing = false;
+let obstacles = [];
+let frameCount = 0;
+let score = 0;
+let menuSelection = 1;
+
+// --- MULTI-LEVEL STORAGE ---
+let activeSlotIndex = 0;
+let levelSlots = [
+    { name: "CUSTOM ZONE 1", objects: [] },
+    { name: "CUSTOM ZONE 2", objects: [] },
+    { name: "CUSTOM ZONE 3", objects: [] }
+];
+
+let creatorCameraX = 0;
+const PLACEMENT_TOOLS = ['slope_up', 'slope_down', 'spike_up', 'spike_down', 'block'];
+let creatorPlacementType = 'slope_up'; 
+
+const LEV_CONFIG = {
+    1: { speed: 3.5, freq: 100, name: "LEVEL 1: CHILL SLOPES" },
+    2: { speed: 5.0, freq: 70,  name: "LEVEL 2: THE CORRIDOR" },
+    3: { speed: 6.5, freq: 50,  name: "LEVEL 3: GRID MADNESS" },
+    4: { speed: 4.5, freq: 0,   name: "CUSTOM ZONE 1" }
+};
+
+window.onload = () => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const levelData = urlParams.get('level');
+    if (levelData) {
+        try {
+            const parsed = JSON.parse(atob(levelData));
+            levelSlots[activeSlotIndex].objects = parsed.objects || [];
+            levelSlots[activeSlotIndex].name = parsed.name || "SHARED MAP";
+            
+            nameInput.value = levelSlots[activeSlotIndex].name;
+            LEV_CONFIG[4].name = levelSlots[activeSlotIndex].name.toUpperCase();
+            menuSelection = 4; 
+        } catch(e) {
+            console.error("Link decoding validation failed.", e);
+        }
+    }
+    updateHintText();
+};
+
+function updateHintText() {
+    if (gameState === 'MENU') {
+        hintDiv.innerHTML = "W/S or Arrow Keys to navigate menu. Space/Enter to launch. Press [C] to open Level Creator Panel.";
+        editorUIDeck.style.display = "none";
+    } else if (gameState === 'PLAYING') {
+        hintDiv.innerHTML = "HOLD Space / Click & Hold to ascend. RELEASE to descend.";
+        editorUIDeck.style.display = "none";
+    } else if (gameState === 'CREATOR') {
+        hintDiv.innerHTML = "Click ANYWHERE on the grid to place objects. Click an object again to remove it. A/D or arrows pans camera.";
+        editorUIDeck.style.display = "flex";
+    } else {
+        hintDiv.innerHTML = "";
+        editorUIDeck.style.display = "none";
+    }
+}
+
+function changeSaveSlot(slotVal) {
+    activeSlotIndex = parseInt(slotVal);
+    nameInput.value = levelSlots[activeSlotIndex].name;
+    LEV_CONFIG[4].name = levelSlots[activeSlotIndex].name.toUpperCase();
+    creatorCameraX = 0;
+}
+
+function updateCurrentSlotName(newName) {
+    levelSlots[activeSlotIndex].name = newName.trim() || `SLOT ${activeSlotIndex + 1}`;
+    LEV_CONFIG[4].name = levelSlots[activeSlotIndex].name.toUpperCase();
+}
+
+function setTool(toolName, index) {
+    creatorPlacementType = toolName;
+    const buttons = document.querySelectorAll('.tool-btn');
+    buttons.forEach((btn, idx) => {
+        if(idx >= 0 && idx <= 4) { 
+            btn.classList.toggle('active', idx === index);
+        }
+    });
+}
+
+function moveCam(amount) {
+    creatorCameraX = Math.max(0, creatorCameraX + amount);
+}
+
+function testLevel() {
+    if(levelSlots[activeSlotIndex].objects.length === 0) {
+        alert("Place some blocks before testing!");
+        return;
+    }
+    currentLevel = 4;
+    initGame();
+}
+
+function exitToMenu() {
+    gameState = 'MENU';
+    updateHintText();
+}
+
+// --- INPUT HANDLERS ---
+window.addEventListener('keydown', (e) => {
+    if (document.activeElement === nameInput) {
+        if (e.code === 'Enter') nameInput.blur();
+        return;
+    }
+
+    if (gameState === 'MENU') {
+        if (e.code === 'ArrowUp' || e.code === 'KeyW') {
+            menuSelection = menuSelection === 1 ? 4 : menuSelection - 1;
+        } else if (e.code === 'ArrowDown' || e.code === 'KeyS') {
+            menuSelection = menuSelection === 4 ? 1 : menuSelection + 1;
+        } else if (e.code === 'Space' || e.code === 'Enter') {
+            if (menuSelection === 4 && levelSlots[activeSlotIndex].objects.length === 0) {
+                gameState = 'CREATOR';
+            } else {
+                currentLevel = menuSelection;
+                initGame();
+            }
+        } else if (e.code === 'KeyC') {
+            gameState = 'CREATOR';
+        }
+    } else if (gameState === 'PLAYING') {
+        if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') isPressing = true;
+    } else if (gameState === 'GAMEOVER') {
+        if (e.code === 'Space' || e.code === 'Enter') gameState = 'MENU';
+    } else if (gameState === 'CREATOR') {
+        if (e.code === 'KeyA' || e.code === 'ArrowLeft') moveCam(-40);
+        if (e.code === 'KeyD' || e.code === 'ArrowRight') moveCam(40);
+        if (e.code === 'Escape') exitToMenu();
+        if (e.code === 'Enter') testLevel();
+    }
+    updateHintText();
+});
+
+window.addEventListener('keyup', (e) => {
+    if (gameState === 'PLAYING') {
+        if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') isPressing = false;
+    }
+});
+
+canvas.addEventListener('mousedown', (e) => {
+    const rect = canvas.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+
+    if (gameState === 'MENU') {
+        if (mouseY > 190 && mouseY < 230) { currentLevel = 1; initGame(); }
+        else if (mouseY > 230 && mouseY < 270) { currentLevel = 2; initGame(); }
+        else if (mouseY > 270 && mouseY < 310) { currentLevel = 3; initGame(); }
+        else if (mouseY > 310 && mouseY < 350) { 
+            if(levelSlots[activeSlotIndex].objects.length === 0) gameState = 'CREATOR'; 
+            else { currentLevel = 4; initGame(); }
+        }
+    } else if (gameState === 'PLAYING') {
+        isPressing = true;
+    } else if (gameState === 'GAMEOVER') {
+        gameState = 'MENU';
+    } else if (gameState === 'CREATOR') {
+        // Snap directly to the grid block coordinate clicked
+        let gridX = Math.floor((mouseX + creatorCameraX) / 40) * 40;
+        let gridY = Math.floor(mouseY / 40) * 40;
+
+        let activeObjects = levelSlots[activeSlotIndex].objects;
+        // Check if ANY object already exists on this precise grid block
+        let existingIdx = activeObjects.findIndex(o => o.relX === gridX && o.relY === gridY);
+        
+        if (existingIdx !== -1) {
+            activeObjects.splice(existingIdx, 1);
+        } else {
+            activeObjects.push({
+                type: creatorPlacementType,
+                relX: gridX,
+                relY: gridY,
+                size: 40 // Clean uniform grid size
+            });
+        }
+    }
+    updateHintText();
+});
+
+canvas.addEventListener('mouseup', () => { if (gameState === 'PLAYING') isPressing = false; });
+
+// --- LINK GENERATOR ---
+function saveAndExportLevel() {
+    let activeObjects = levelSlots[activeSlotIndex].objects;
+    if (activeObjects.length === 0) {
+        alert("Build elements on your map grid first before generating a link!");
+        return;
+    }
+    
+    const packageObj = {
+        name: levelSlots[activeSlotIndex].name,
+        objects: activeObjects
+    };
+    
+    const dataStr = btoa(JSON.stringify(packageObj));
+    const shareUrl = `${window.location.origin}${window.location.pathname}?level=${dataStr}`;
+    
+    navigator.clipboard.writeText(shareUrl).then(() => {
+        alert(`"${packageObj.name}" Exported successfully! URL link added to clipboard.`);
+    }).catch(err => {
+        alert("Clipboard locked. Copy your link below:\n\n" + shareUrl);
+    });
+}
+
+function initGame() {
+    gameSpeed = LEV_CONFIG[currentLevel].speed;
+    spawnFrequency = LEV_CONFIG[currentLevel].freq;
+    player.y = canvas.height / 2;
+    player.vy = 0;
+    player.history = [];
+    obstacles = [];
+    score = 0;
+    frameCount = 0;
+    isPressing = false;
+
+    if (currentLevel === 4) {
+        levelSlots[activeSlotIndex].objects.forEach(obs => {
+            obstacles.push({
+                type: obs.type,
+                x: obs.relX,
+                y: obs.relY,
+                size: obs.size
+            });
+        });
+    }
+
+    gameState = 'PLAYING';
+    updateHintText();
+}
+
+function spawnProceduralObstacle() {
+    let roll = Math.random();
+    let targetY = Math.floor(1 + Math.random() * 8) * 40; // Randomized height layer
+    
+    if (roll < 0.5) {
+        obstacles.push({ type: 'slope_up', x: canvas.width, y: canvas.height - 80, size: 40 });
+    } else if (roll < 0.8) {
+        obstacles.push({ type: 'spike_down', x: canvas.width, y: 40, size: 40 });
+    } else {
+        obstacles.push({ type: 'block', x: canvas.width, y: targetY, size: 40 });
+    }
+}
+
+// Global collision calculation handling absolute custom coords
+function checkCollision(p, obs) {
+    let oX = obs.x;
+    let oY = obs.y;
+    let s = obs.size;
+
+    if (obs.type === 'block') {
+        return (p.x + p.size > oX && p.x - p.size < oX + s && p.y + p.size > oY && p.y - p.size < oY + s);
+    }
+    
+    if (obs.type === 'spike_down') { // Base on top, pointing down
+        if (p.x + p.size > oX && p.x - p.size < oX + s && p.y - p.size < oY + s && p.y + p.size > oY) {
+            let relativeX = (p.x - oX) / s;
+            let slopeLimit = oY + (relativeX <= 0.5 ? relativeX * 2 * s : (1 - relativeX) * 2 * s);
+            return (p.y - p.size < slopeLimit);
+        }
+    }
+
+    if (obs.type === 'spike_up') { // Base on bottom, pointing up
+        if (p.x + p.size > oX && p.x - p.size < oX + s && p.y + p.size > oY && p.y - p.size < oY + s) {
+            let relativeX = (p.x - oX) / s;
+            let slopeLimit = (oY + s) - (relativeX <= 0.5 ? relativeX * 2 * s : (1 - relativeX) * 2 * s);
+            return (p.y + p.size > slopeLimit);
+        }
+    }
+
+    if (obs.type === 'slope_up') { // Triangle rising left-to-right ◢
+        if (p.x + p.size > oX && p.x - p.size < oX + s && p.y + p.size > oY && p.y - p.size < oY + s) {
+            let relativeX = Math.min(1, Math.max(0, (p.x - oX) / s));
+            let slopeLimit = (oY + s) - (relativeX * s);
+            return (p.y + p.size > slopeLimit);
+        }
+    }
+
+    if (obs.type === 'slope_down') { // Triangle falling left-to-right ◣
+        if (p.x + p.size > oX && p.x - p.size < oX + s && p.y + p.size > oY && p.y - p.size < oY + s) {
+            let relativeX = Math.min(1, Math.max(0, (p.x - oX) / s));
+            let slopeLimit = oY + (relativeX * s);
+            return (p.y + p.size > slopeLimit);
+        }
+    }
+
+    return false;
+}
+
+function update() {
+    if (gameState !== 'PLAYING') return;
+
+    frameCount++;
+    player.vy = isPressing ? -gameSpeed : gameSpeed;
+    player.y += player.vy;
+
+    player.history.push({ x: player.x, y: player.y });
+    if (player.history.length > 120) player.history.shift();
+
+    for (let i = 0; i < player.history.length; i++) {
+        player.history[i].x -= gameSpeed;
+    }
+
+    if (player.y - player.size < 6 || player.y + player.size > canvas.height - 6) {
+        gameState = 'GAMEOVER';
+    }
+
+    if (currentLevel !== 4 && frameCount % spawnFrequency === 0) {
+        spawnProceduralObstacle();
+    }
+
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+        let obs = obstacles[i];
+        obs.x -= gameSpeed;
+
+        if (checkCollision(player, obs)) {
+            gameState = 'GAMEOVER';
+            updateHintText();
+        }
+
+        if (obs.x + obs.size < 0) {
+            obstacles.splice(i, 1);
+            score++;
+        }
+    }
+}
+
+function drawObject(type, x, y, s) {
+    ctx.beginPath();
+    if (type === 'block') {
+        ctx.rect(x, y, s, s);
+    } else if (type === 'slope_up') {
+        ctx.moveTo(x, y + s);
+        ctx.lineTo(x + s, y);
+        ctx.lineTo(x + s, y + s);
+    } else if (type === 'slope_down') {
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + s);
+        ctx.lineTo(x + s, y + s);
+    } else if (type === 'spike_up') {
+        ctx.moveTo(x, y + s);
+        ctx.lineTo(x + s / 2, y);
+        ctx.lineTo(x + s, y + s);
+    } else if (type === 'spike_down') {
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + s / 2, y + s);
+        ctx.lineTo(x + s, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+}
+
+function draw() {
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (gameState === 'MENU') { drawMenu(); return; }
+    if (gameState === 'CREATOR') { drawCreator(); return; }
+
+    // --- GAME RENDERING ---
+    ctx.strokeStyle = '#111111'; ctx.lineWidth = 1;
+    let gridOffset = (frameCount * gameSpeed) % 40;
+    for (let x = -gridOffset; x < canvas.width; x += 40) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+    }
+    for (let y = 0; y < canvas.height; y += 40) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(0, 3); ctx.lineTo(canvas.width, 3); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, canvas.height - 3); ctx.lineTo(canvas.width, canvas.height - 3); ctx.stroke();
+
+    if (player.history.length > 1) {
+        ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 5;
+        ctx.beginPath(); ctx.moveTo(player.history[0].x, player.history[0].y);
+        for (let i = 1; i < player.history.length; i++) ctx.lineTo(player.history[i].x, player.history[i].y);
+        ctx.lineTo(player.x, player.y); ctx.stroke();
+    }
+
+    ctx.fillStyle = '#000000'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 4;
+    obstacles.forEach(obs => {
+        drawObject(obs.type, obs.x, obs.y, obs.size);
+    });
+
+    // Player Arrow
+    ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#000000'; ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(player.x + player.size, player.y);
+    ctx.lineTo(player.x - player.size, player.y - player.size * 0.8);
+    ctx.lineTo(player.x - player.size * 0.5, player.y);
+    ctx.lineTo(player.x - player.size, player.y + player.size * 0.8);
+    ctx.closePath(); ctx.fill(); ctx.stroke();
+
+    ctx.fillStyle = '#ffffff'; ctx.font = 'bold 16px monospace';
+    ctx.fillText(`SCORE: ${score}`, 25, 40);
+    ctx.fillText(LEV_CONFIG[currentLevel].name, 25, 65);
+
+    if (gameState === 'GAMEOVER') {
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillStyle = '#ffffff'; ctx.font = 'bold 40px monospace'; ctx.textAlign = 'center';
+        ctx.fillText('CRASH DETECTED', canvas.width / 2, canvas.height / 2 - 20);
+        ctx.font = '18px monospace';
+        ctx.fillText('PRESS SPACE / ENTER TO RETURN TO MAIN MENU', canvas.width / 2, canvas.height / 2 + 40);
+        ctx.textAlign = 'left';
+    }
+}
+
+function drawMenu() {
+    ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center';
+    ctx.font = 'bold 42px monospace';
+    ctx.fillText('WAVE // ARCADE', canvas.width / 2, 100);
+    
+    ctx.font = '14px monospace'; ctx.fillStyle = '#777777';
+    ctx.fillText('PRESS [C] KEY TO RUN DESIGN EDITOR MODE', canvas.width / 2, 135);
+
+    for (let i = 1; i <= 4; i++) {
+        let label = LEV_CONFIG[i].name;
+        if (i === 4 && levelSlots[activeSlotIndex].objects.length === 0) label = "[ CREATOR MODE: NEW TRACK ]";
+
+        if (menuSelection === i) {
+            ctx.fillStyle = '#ffffff'; ctx.font = 'bold 22px monospace';
+            ctx.fillText(`> ${label} <`, canvas.width / 2, 190 + (i * 42));
+        } else {
+            ctx.fillStyle = '#444444'; ctx.font = '19px monospace';
+            ctx.fillText(`  ${label}  `, canvas.width / 2, 190 + (i * 42));
+        }
+    }
+    ctx.textAlign = 'left';
+}
+
+function drawCreator() {
+    ctx.fillStyle = '#0a0a0f';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.strokeStyle = '#1d1d29'; ctx.lineWidth = 1;
+    let cOffset = creatorCameraX % 40;
+    for (let x = -cOffset; x < canvas.width; x += 40) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvas.height); ctx.stroke();
+    }
+    for (let y = 0; y < canvas.height; y += 40) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(canvas.width, y); ctx.stroke();
+    }
+
+    ctx.strokeStyle = '#555566'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(0, 2); ctx.lineTo(canvas.width, 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, canvas.height - 2); ctx.lineTo(canvas.width, canvas.height - 2); ctx.stroke();
+
+    // Render components at their explicit free-form grid coordinates
+    ctx.fillStyle = '#14141c'; ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 3;
+    levelSlots[activeSlotIndex].objects.forEach(obs => {
+        let renderX = obs.relX - creatorCameraX;
+        drawObject(obs.type, renderX, obs.relY, obs.size);
+    });
+
+    // Reference alignment line
+    ctx.strokeStyle = 'rgba(0, 255, 170, 0.35)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(180, 0); ctx.lineTo(180, canvas.height); ctx.stroke();
+
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(0, 0, canvas.width, 40);
+    ctx.fillStyle = '#00ffaa'; ctx.font = 'bold 13px monospace';
+    ctx.fillText(`EDITOR CLIENT // CAM X: ${creatorCameraX} // BRUSH: ${creatorPlacementType.toUpperCase()}`, 20, 25);
+}
+
+function loop() {
+    update();
+    draw();
+    requestAnimationFrame(loop);
+}
+loop();
+</script>
+
+</body>
+</html>
